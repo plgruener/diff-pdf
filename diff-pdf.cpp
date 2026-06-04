@@ -24,6 +24,7 @@
 #include <assert.h>
 
 #include <vector>
+#include <cmath>
 
 #include <glib.h>
 #include <poppler.h>
@@ -59,6 +60,7 @@ bool g_skip_identical = false;
 bool g_mark_differences = false;
 long g_channel_tolerance = 0;
 long g_per_page_pixel_tolerance = 0;
+long g_scale = 0;
 bool g_grayscale = false;
 // Resolution to use for rasterization, in DPI
 #define DEFAULT_RESOLUTION 300
@@ -67,6 +69,11 @@ long g_resolution = DEFAULT_RESOLUTION;
 inline unsigned char to_grayscale(unsigned char r, unsigned char g, unsigned char b)
 {
     return (unsigned char)(0.2126 * r + 0.7152 * g + 0.0722 * b);
+}
+
+inline unsigned char scale_nonlinear(unsigned char c, unsigned char L, float p = 2.0f)
+{
+    return (unsigned char)(L + (255 - L) * std::pow( c/255, p));
 }
 
 cairo_surface_t *render_page(PopplerPage *page)
@@ -202,6 +209,8 @@ cairo_surface_t *diff_images(int page, cairo_surface_t *s1, cairo_surface_t *s2,
 
             for ( int x = 0; x < r2.width * 4; x += 4 )
             {
+                bool pixeldiff = false;
+
                 unsigned char cr1 = *(out + x + 0);
                 unsigned char cg1 = *(out + x + 1);
                 unsigned char cb1 = *(out + x + 2);
@@ -218,6 +227,7 @@ cairo_surface_t *diff_images(int page, cairo_surface_t *s1, cairo_surface_t *s2,
                     pixel_diff_count++;
                     changes = true;
                     linediff = true;
+                    pixeldiff = true;
 
                     if ( thumbnail )
                     {
@@ -236,19 +246,38 @@ cairo_surface_t *diff_images(int page, cairo_surface_t *s1, cairo_surface_t *s2,
                     }
                 }
 
+                //TODO
                 if (g_grayscale)
                 {
                     // convert both images to grayscale, use blue for s1, red for s2
                     unsigned char gray1 = to_grayscale(cr1, cg1, cb1);
                     unsigned char gray2 = to_grayscale(cr2, cg2, cb2);
-                    *(out + x + 0) = gray2;
-                    *(out + x + 1) = (gray1 + gray2) / 2;
-                    *(out + x + 2) = gray1;
+                    //*(out + x + 0) = gray2;                 //red
+                    //*(out + x + 1) = (gray1 + gray2) / 10;  //green
+                    //*(out + x + 2) = gray1;                 //blue
+                    //*(out + x + 0) = 255-abs(gray1-gray2);
+                    //*(out + x + 1) = 255-abs(gray1 - gray2);
+                    //*(out + x + 2) = 255-abs(gray1-gray2);
+                    unsigned char grayd = abs(gray1 - gray2);
+                    // grayd?[!=0] (pixel verschieden) : (pixel gleich)
+                    *(out + x + 0) = grayd? gray2           : std::min( gray1*3+100, 255 );
+                    *(out + x + 1) = grayd? (gray1+gray2)/2 : std::min( gray1*3+100, 255 );
+                    *(out + x + 2) = grayd? gray1           : std::min( gray1*3+100, 255 );
+
                 }
                 else
                 {
-                    // change the B channel to be from s2; RG will be s1
-                    *(out + x + 2) = cb2;
+                    if (g_scale && !pixeldiff)
+                    {
+                        *(out + x + 0) = /*abs(cr1 - cr2) ? cr1 : */scale_nonlinear(cr1, g_scale);
+                        *(out + x + 1) = /*abs(cg1 - cg2) ? cg1 : */scale_nonlinear(cg1, g_scale);
+                        *(out + x + 2) = /*abs(cb1 - cb2) ? cb2 : */scale_nonlinear(cb1, g_scale);
+                    }
+                    else
+                    {
+                        // change the B channel to be from s2; RG will be s1
+                        *(out + x + 2) = cb2;
+                    }
                 }
             }
 
@@ -992,6 +1021,10 @@ int main(int argc, char *argv[])
                   wxCMD_LINE_VAL_NUMBER },
 
         { wxCMD_LINE_OPTION,
+                  NULL, "scale", "non-linear whitening scale",
+                  wxCMD_LINE_VAL_NUMBER },
+
+        { wxCMD_LINE_OPTION,
                   NULL, "dpi", "rasterization resolution (default: " wxSTRINGIZE(DEFAULT_RESOLUTION) " dpi)",
                   wxCMD_LINE_VAL_NUMBER },
 
@@ -1079,6 +1112,14 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Invalid dpi: %ld. Valid range is 1-2400 (default: %d)\n", g_resolution, DEFAULT_RESOLUTION);
             return 2;
 	}
+    }
+
+    if ( parser.Found("scale", &g_scale) )
+    {
+        if (g_scale < 0 || g_scale > 255) {
+            fprintf(stderr, "Invalid scale: %ld. Valid range is 0(default)-255\n", g_scale);
+            return 2;
+        }
     }
 
 
